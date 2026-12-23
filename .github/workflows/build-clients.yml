@@ -92,6 +92,19 @@ jobs:
           fi
           ./scripts/build-android-core.sh
 
+      - name: Check signing secrets presence
+        env:
+          S_KEYSTORE: ${{ secrets.OPENREMOTE_ANDROID_KEYSTORE }}
+          S_STORE_PW: ${{ secrets.OPENREMOTE_ANDROID_STORE_PASSWORD }}
+          S_ALIAS: ${{ secrets.OPENREMOTE_ANDROID_KEY_ALIAS }}
+          S_KEY_PW: ${{ secrets.OPENREMOTE_ANDROID_KEY_PASSWORD }}
+          S_SHA: ${{ secrets.OPENREMOTE_ANDROID_CERT_SHA256 }}
+        run: |
+          for n in S_KEYSTORE S_STORE_PW S_ALIAS S_KEY_PW S_SHA; do
+            v="${!n}"
+            echo "$n: ${#v} chars"
+          done
+
       - name: Decode signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.OPENREMOTE_ANDROID_KEYSTORE }}
@@ -273,6 +286,9 @@ jobs:
           ls -l .build/open-remote-windows.exe
 
       - name: Build Windows client
+        env:
+          # VS18 (MSVC 14.52) rejects <experimental/coroutine> used by webview_windows
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
         run: |
           set -euo pipefail
           cd apps/openremote
