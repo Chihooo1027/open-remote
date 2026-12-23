@@ -20,11 +20,13 @@ env:
 
 jobs:
   check:
-    name: Is this commit already built?
+    name: Which platforms still need building?
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      build: ${{ steps.gate.outputs.build }}
+      android: ${{ steps.gate.outputs.android }}
+      linux: ${{ steps.gate.outputs.linux }}
+      windows: ${{ steps.gate.outputs.windows }}
       tag: ${{ steps.gate.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
@@ -37,20 +39,24 @@ jobs:
           set -euo pipefail
           sha=$(git rev-parse --short=7 HEAD)
           tag="clients-$sha"
+          assets=""
           if gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "build=0" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=1" >> "$GITHUB_OUTPUT"
+            assets=$(gh release view "$tag" -R "${{ github.repository }}" --json assets --jq '.assets[].name' || true)
           fi
+          has() { printf '%s\n' "$assets" | grep -qE "$1" && echo 0 || echo 1; }
+          echo "android=$(has '\.apk$')" >> "$GITHUB_OUTPUT"
+          echo "linux=$(has '\.deb$')" >> "$GITHUB_OUTPUT"
+          echo "windows=$(has 'windows-x64\.zip$')" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "assets so far:"; printf '%s\n' "$assets"
           gh release list -R "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
-            | grep '^clients-' | grep -vx "$tag" | tail -n +3 \
+            | grep '^clients-' | grep -vx "$tag" | tail -n +4 \
             | while read -r t; do gh release delete "$t" -R "${{ github.repository }}" --yes --cleanup-tag || true; done
 
   android:
     name: Android APK
     needs: check
-    if: needs.check.outputs.build == '1'
+    if: needs.check.outputs.android == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -157,7 +163,7 @@ jobs:
   linux-deb:
     name: Linux x64 .deb
     needs: check
-    if: needs.check.outputs.build == '1'
+    if: needs.check.outputs.linux == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -225,7 +231,7 @@ jobs:
   windows:
     name: Windows x64 client
     needs: check
-    if: needs.check.outputs.build == '1'
+    if: needs.check.outputs.windows == '1'
     runs-on: windows-2022
     timeout-minutes: 90
     env:
