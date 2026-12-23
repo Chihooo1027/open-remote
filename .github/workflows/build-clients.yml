@@ -1,0 +1,230 @@
+name: build-clients
+
+on:
+  schedule:
+    - cron: '43 3 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-clients-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: pepedd864/open-remote
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Accept Android licenses
+        run: yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: Fonts and locked dependencies
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-fonts.sh
+          go mod download
+          (cd apps/openremote && flutter pub get --enforce-lockfile)
+
+      - name: Build Go mobile core (NDK)
+        run: |
+          set -euo pipefail
+          ndk="$(ls -d "${ANDROID_HOME}"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$ndk" ]; then
+            echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          fi
+          ./scripts/build-android-core.sh
+
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.OPENREMOTE_ANDROID_KEYSTORE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "OPENREMOTE_ANDROID_KEYSTORE secret is empty" >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/openremote-release.jks"
+
+      - name: Build release APK
+        env:
+          OPENREMOTE_ANDROID_KEYSTORE: ${{ runner.temp }}/openremote-release.jks
+          OPENREMOTE_ANDROID_STORE_PASSWORD: ${{ secrets.OPENREMOTE_ANDROID_STORE_PASSWORD }}
+          OPENREMOTE_ANDROID_KEY_ALIAS: ${{ secrets.OPENREMOTE_ANDROID_KEY_ALIAS }}
+          OPENREMOTE_ANDROID_KEY_PASSWORD: ${{ secrets.OPENREMOTE_ANDROID_KEY_PASSWORD }}
+          OPENREMOTE_ANDROID_CERT_SHA256: ${{ secrets.OPENREMOTE_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          cd apps/openremote
+          flutter build apk --release --no-pub
+
+      - name: Publish Android artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(awk '/^version:/{split($2,v,"+"); print v[1]}' apps/openremote/pubspec.yaml)"
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          cp apps/openremote/build/app/outputs/flutter-apk/app-release.apk "$out/openremote-$version-android.apk"
+          (cd "$out" && sha256sum *.apk > SHA256SUMS-android)
+          tag="clients-$(git rev-parse --short=7 HEAD)"
+          gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "$tag" -R "${{ github.repository }}" \
+                 --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
+                 --notes "Client builds synced from ${UPSTREAM}@$(git rev-parse HEAD)"
+          gh release upload "$tag" "$out"/openremote-*-android.apk "$out/SHA256SUMS-android" \
+            -R "${{ github.repository }}" --clobber
+
+  linux-deb:
+    name: Linux x64 .deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libva-dev libdrm-dev libepoxy-dev libopus-dev \
+            libx11-dev libxext-dev libxdamage-dev libxrandr-dev libxtst-dev libxfixes-dev \
+            nasm patchelf zlib1g-dev dpkg-dev
+
+      - name: Fonts and locked dependencies
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-fonts.sh
+          go mod download
+          (cd apps/openremote && flutter pub get --enforce-lockfile)
+
+      - name: Build LGPL FFmpeg SDK
+        run: ./scripts/build-linux-ffmpeg.sh "$PWD/.build/linux-ffmpeg"
+
+      - name: Package .deb and tarball
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/.build/linux-ffmpeg/out
+        run: ./scripts/package-linux-app.sh
+
+      - name: Publish Linux artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          out="$PWD/.build/linux-app-dist"
+          ls -l "$out"
+          tag="clients-$(git rev-parse --short=7 HEAD)"
+          gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "$tag" -R "${{ github.repository }}" \
+                 --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
+                 --notes "Client builds synced from ${UPSTREAM}@$(git rev-parse HEAD)"
+          gh release upload "$tag" "$out"/*.deb "$out"/*.tar.gz "$out/SHA256SUMS" \
+            -R "${{ github.repository }}" --clobber
+
+  windows:
+    name: Windows x64 client
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Fonts and locked dependencies
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-fonts.sh
+          go mod download
+          (cd apps/openremote && flutter pub get --enforce-lockfile)
+
+      - name: Build Windows transport helper
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          go build -o .build/open-remote-windows.exe ./cmd/open-remote
+          ls -l .build/open-remote-windows.exe
+
+      - name: Build Windows client
+        run: |
+          set -euo pipefail
+          cd apps/openremote
+          flutter build windows --release --no-pub
+
+      - name: Publish Windows artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(awk '/^version:/{split($2,v,"+"); print v[1]}' apps/openremote/pubspec.yaml)"
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          cd apps/openremote/build/windows/x64/runner/Release
+          ls -l
+          7z a -tzip "$out/openremote-$version-windows-x64.zip" . >/dev/null
+          (cd "$out" && sha256sum *.zip > SHA256SUMS-windows)
+          tag="clients-$(git rev-parse --short=7 HEAD)"
+          gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "$tag" -R "${{ github.repository }}" \
+                 --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
+                 --notes "Client builds synced from ${UPSTREAM}@$(git rev-parse HEAD)"
+          gh release upload "$tag" "$out"/openremote-*-windows-x64.zip "$out/SHA256SUMS-windows" \
+            -R "${{ github.repository }}" --clobber
