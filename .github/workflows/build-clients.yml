@@ -43,6 +43,9 @@ jobs:
             echo "build=1" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          gh release list -R "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
+            | grep '^clients-' | grep -vx "$tag" | tail -n +3 \
+            | while read -r t; do gh release delete "$t" -R "${{ github.repository }}" --yes --cleanup-tag || true; done
 
   android:
     name: Android APK
@@ -223,7 +226,7 @@ jobs:
     name: Windows x64 client
     needs: check
     if: needs.check.outputs.build == '1'
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
@@ -286,9 +289,6 @@ jobs:
           ls -l .build/open-remote-windows.exe
 
       - name: Build Windows client
-        env:
-          # VS18 (MSVC 14.52) rejects <experimental/coroutine> used by webview_windows
-          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
         run: |
           set -euo pipefail
           cd apps/openremote
