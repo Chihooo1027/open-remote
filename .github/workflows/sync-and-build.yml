@@ -72,7 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "build-${{ steps.meta.outputs.sha }}" >/dev/null 2>&1; then
+          if gh release view "build-${{ steps.meta.outputs.sha }}" -R "${{ github.repository }}" >/dev/null 2>&1; then
             echo "exists=1" >> "$GITHUB_OUTPUT"
           else
             echo "exists=0" >> "$GITHUB_OUTPUT"
@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="build-${{ steps.meta.outputs.sha }}"
-          gh release create "$tag" dist/*.tar.gz \
+          gh release create "$tag" dist/*.tar.gz -R "${{ github.repository }}" \
             --title "signal ${{ steps.meta.outputs.tag }} (${{ steps.meta.outputs.sha }})" \
             --notes "Synced from ${UPSTREAM}@${{ steps.meta.outputs.full }}" \
             --target "${{ steps.meta.outputs.full }}"
@@ -123,6 +123,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release list --limit 100 --json tagName --jq '.[].tagName' \
+          gh release list -R "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
             | grep '^build-' | tail -n +4 \
-            | while read -r t; do gh release delete "$t" --yes --cleanup-tag || true; done
+            | while read -r t; do gh release delete "$t" -R "${{ github.repository }}" --yes --cleanup-tag || true; done
