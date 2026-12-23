@@ -83,7 +83,8 @@ jobs:
             -ldflags "-s -w -X main.buildVersion=${{ steps.meta.outputs.tag }} -X main.buildCommit=${{ steps.meta.outputs.full }} -X main.buildDate=${{ steps.meta.outputs.date }}" \
             -o dist/openremote-signal ./cmd/open-remote
           (cd dist && sha256sum openremote-signal > SHA256SUMS)
-          tar -C dist -czf "openremote-signal-${{ steps.meta.outputs.tag }}-${{ steps.meta.outputs.sha }}-linux-amd64.tar.gz" openremote-signal SHA256SUMS
+          name="openremote-signal-${{ steps.meta.outputs.tag }}-${{ steps.meta.outputs.sha }}-linux-amd64.tar.gz"
+          tar -czf "dist/$name" -C dist openremote-signal SHA256SUMS
           ls -la dist
 
       - name: Smoke test binary
