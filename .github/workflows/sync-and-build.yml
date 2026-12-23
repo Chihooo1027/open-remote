@@ -1,0 +1,119 @@
+name: sync-and-build
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-and-build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: pepedd864/open-remote
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Sync fork from upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          # 已是最新时 merge-upstream 会返回非 0，不是错误
+          gh api -X POST "repos/${{ github.repository }}/merge-upstream" \
+            -f branch=master -f merge_type=merge || true
+
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version and commit
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse --short=7 HEAD)
+          full=$(git rev-parse HEAD)
+          tag=$(gh api "repos/${UPSTREAM}/tags" --jq '.[0].name' 2>/dev/null | sed 's/^v//' || true)
+          case "$tag" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) tag=0.0.0 ;;
+          esac
+          {
+            echo "sha=$sha"
+            echo "full=$full"
+            echo "tag=$tag"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this commit is already published
+        id: exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "build-${{ steps.meta.outputs.sha }}" >/dev/null 2>&1; then
+            echo "exists=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build linux/amd64 signal server
+        if: steps.exists.outputs.exists == '0'
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X main.buildVersion=${{ steps.meta.outputs.tag }} -X main.buildCommit=${{ steps.meta.outputs.full }} -X main.buildDate=${{ steps.meta.outputs.date }}" \
+            -o dist/openremote-signal ./cmd/open-remote
+          (cd dist && sha256sum openremote-signal > SHA256SUMS)
+          tar -C dist -czf "openremote-signal-${{ steps.meta.outputs.tag }}-${{ steps.meta.outputs.sha }}-linux-amd64.tar.gz" openremote-signal SHA256SUMS
+          ls -la dist
+
+      - name: Smoke test binary
+        if: steps.exists.outputs.exists == '0'
+        run: |
+          set -euo pipefail
+          ./dist/openremote-signal version
+          ./dist/openremote-signal signal -listen=127.0.0.1:18080 -account-dir="$RUNNER_TEMP/acc" &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          curl -fsS --retry 6 --retry-connrefused --retry-delay 1 --max-time 3 http://127.0.0.1:18080/healthz
+          kill "$pid" 2>/dev/null || true
+
+      - name: Publish release
+        if: steps.exists.outputs.exists == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="build-${{ steps.meta.outputs.sha }}"
+          gh release create "$tag" dist/*.tar.gz \
+            --title "signal ${{ steps.meta.outputs.tag }} (${{ steps.meta.outputs.sha }})" \
+            --notes "Synced from ${UPSTREAM}@${{ steps.meta.outputs.full }}" \
+            --target "${{ steps.meta.outputs.full }}"
+
+      - name: Prune old releases (keep 3)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | grep '^build-' | tail -n +4 \
+            | while read -r t; do gh release delete "$t" --yes --cleanup-tag || true; done
