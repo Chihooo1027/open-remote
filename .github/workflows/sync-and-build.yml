@@ -20,19 +20,27 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - name: Sync fork from upstream
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          # 已是最新时 merge-upstream 会返回非 0，不是错误
-          gh api -X POST "repos/${{ github.repository }}/merge-upstream" \
-            -f branch=master -f merge_type=merge || true
-
       - uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: true
+
+      - name: Merge upstream into fork
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM}.git" 2>/dev/null || true
+          git fetch --no-tags upstream master
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "already up to date with upstream"
+          else
+            git merge --no-edit upstream/master
+            git push origin master
+          fi
+          git log -1 --oneline
 
       - uses: actions/setup-go@v5
         with:
