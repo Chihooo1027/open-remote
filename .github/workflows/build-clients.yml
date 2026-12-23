@@ -341,7 +341,7 @@ jobs:
           7z x -y -o"$GITHUB_WORKSPACE/.build/ffmpeg-sdk" "$RUNNER_TEMP/ffmpeg/ffmpeg-windows.zip" >/dev/null
           test -f .build/ffmpeg-sdk/bin/avcodec-62.dll
           test -f .build/ffmpeg-sdk/bin/avutil-60.dll
-          echo "OPENREMOTE_FFMPEG_SDK_DIR=$GITHUB_WORKSPACE/.build/ffmpeg-sdk" >> "$GITHUB_ENV"
+          export OPENREMOTE_FFMPEG_SDK_DIR="$GITHUB_WORKSPACE/.build/ffmpeg-sdk"
           (cd apps/openremote && flutter build windows --release --no-pub)
           ls -l apps/openremote/build/windows/x64/runner/Release
           ls -l apps/openremote/build/windows/x64/runner/Release/ffmpeg
