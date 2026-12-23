@@ -1,6 +1,9 @@
 name: build-clients
 
 on:
+  workflow_run:
+    workflows: [sync-and-build]
+    types: [completed]
   schedule:
     - cron: '43 3 * * 1'
   workflow_dispatch: {}
@@ -16,8 +19,35 @@ env:
   UPSTREAM: pepedd864/open-remote
 
 jobs:
+  check:
+    name: Is this commit already built?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.gate.outputs.build }}
+      tag: ${{ steps.gate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse --short=7 HEAD)
+          tag="clients-$sha"
+          if gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "build=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=1" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   android:
     name: Android APK
+    needs: check
+    if: needs.check.outputs.build == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -68,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "OPENREMOTE_ANDROID_KEYSTORE secret is empty" >&2
+            echo "OPENREMOTE_ANDROID_KEYSTORE secret is empty or not readable by this workflow" >&2
             exit 1
           fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/openremote-release.jks"
@@ -88,6 +118,7 @@ jobs:
       - name: Publish Android artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
           set -euo pipefail
           version="$(awk '/^version:/{split($2,v,"+"); print v[1]}' apps/openremote/pubspec.yaml)"
@@ -95,16 +126,22 @@ jobs:
           mkdir -p "$out"
           cp apps/openremote/build/app/outputs/flutter-apk/app-release.apk "$out/openremote-$version-android.apk"
           (cd "$out" && sha256sum *.apk > SHA256SUMS-android)
-          tag="clients-$(git rev-parse --short=7 HEAD)"
-          gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1 \
-            || gh release create "$tag" -R "${{ github.repository }}" \
-                 --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
-                 --notes "Client builds synced from ${UPSTREAM}@$(git rev-parse HEAD)"
-          gh release upload "$tag" "$out"/openremote-*-android.apk "$out/SHA256SUMS-android" \
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" \
+              --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
+              --notes "Client builds for ${UPSTREAM}@$(git rev-parse HEAD)" || true
+            for _ in 1 2 3 4 5 6; do
+              gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 && break
+              sleep 5
+            done
+          fi
+          gh release upload "$TAG" "$out"/openremote-*-android.apk "$out/SHA256SUMS-android" \
             -R "${{ github.repository }}" --clobber
 
   linux-deb:
     name: Linux x64 .deb
+    needs: check
+    if: needs.check.outputs.build == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -152,20 +189,27 @@ jobs:
       - name: Publish Linux artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
           set -euo pipefail
           out="$PWD/.build/linux-app-dist"
           ls -l "$out"
-          tag="clients-$(git rev-parse --short=7 HEAD)"
-          gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1 \
-            || gh release create "$tag" -R "${{ github.repository }}" \
-                 --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
-                 --notes "Client builds synced from ${UPSTREAM}@$(git rev-parse HEAD)"
-          gh release upload "$tag" "$out"/*.deb "$out"/*.tar.gz "$out/SHA256SUMS" \
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" \
+              --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
+              --notes "Client builds for ${UPSTREAM}@$(git rev-parse HEAD)" || true
+            for _ in 1 2 3 4 5 6; do
+              gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 && break
+              sleep 5
+            done
+          fi
+          gh release upload "$TAG" "$out"/*.deb "$out"/*.tar.gz "$out/SHA256SUMS" \
             -R "${{ github.repository }}" --clobber
 
   windows:
     name: Windows x64 client
+    needs: check
+    if: needs.check.outputs.build == '1'
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -188,6 +232,19 @@ jobs:
           flutter-version: '3.50.1'
           channel: stable
           cache: true
+
+      - name: Provide shasum shim for scripts/fetch-fonts.sh
+        run: |
+          set -euo pipefail
+          command -v shasum >/dev/null 2>&1 && exit 0
+          mkdir -p "$RUNNER_TEMP/shim"
+          cat > "$RUNNER_TEMP/shim/shasum" <<'SH'
+          #!/usr/bin/env bash
+          if [ "$1" = "-a" ]; then shift 2; exec sha256sum "$@"; fi
+          exec sha256sum "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/shim/shasum"
+          echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
 
       - name: Fonts and locked dependencies
         run: |
@@ -212,6 +269,7 @@ jobs:
       - name: Publish Windows artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
           set -euo pipefail
           version="$(awk '/^version:/{split($2,v,"+"); print v[1]}' apps/openremote/pubspec.yaml)"
@@ -221,10 +279,14 @@ jobs:
           ls -l
           7z a -tzip "$out/openremote-$version-windows-x64.zip" . >/dev/null
           (cd "$out" && sha256sum *.zip > SHA256SUMS-windows)
-          tag="clients-$(git rev-parse --short=7 HEAD)"
-          gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1 \
-            || gh release create "$tag" -R "${{ github.repository }}" \
-                 --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
-                 --notes "Client builds synced from ${UPSTREAM}@$(git rev-parse HEAD)"
-          gh release upload "$tag" "$out"/openremote-*-windows-x64.zip "$out/SHA256SUMS-windows" \
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" \
+              --target "$(git rev-parse HEAD)" --title "clients $(git rev-parse --short=7 HEAD)" \
+              --notes "Client builds for ${UPSTREAM}@$(git rev-parse HEAD)" || true
+            for _ in 1 2 3 4 5 6; do
+              gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 && break
+              sleep 5
+            done
+          fi
+          gh release upload "$TAG" "$out"/openremote-*-windows-x64.zip "$out/SHA256SUMS-windows" \
             -R "${{ github.repository }}" --clobber
