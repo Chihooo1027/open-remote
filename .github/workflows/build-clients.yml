@@ -233,17 +233,29 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Provide shasum shim for scripts/fetch-fonts.sh
+      - name: Provide shasum and unzip for scripts/fetch-fonts.sh
         run: |
           set -euo pipefail
-          command -v shasum >/dev/null 2>&1 && exit 0
           mkdir -p "$RUNNER_TEMP/shim"
-          cat > "$RUNNER_TEMP/shim/shasum" <<'SH'
+          if ! command -v shasum >/dev/null 2>&1; then
+            cat > "$RUNNER_TEMP/shim/shasum" <<'SH'
           #!/usr/bin/env bash
           if [ "$1" = "-a" ]; then shift 2; exec sha256sum "$@"; fi
           exec sha256sum "$@"
           SH
-          chmod +x "$RUNNER_TEMP/shim/shasum"
+            chmod +x "$RUNNER_TEMP/shim/shasum"
+          fi
+          if ! command -v unzip >/dev/null 2>&1; then
+            cat > "$RUNNER_TEMP/shim/unzip" <<'SH'
+          #!/usr/bin/env bash
+          # minimal `unzip -p <zip> <member>` using 7z
+          if [ "$1" = "-p" ]; then
+            exec 7z x -so "$2" "$3" 2>/dev/null || exec 7z e -so "$2" "$3" 2>/dev/null
+          fi
+          exec 7z x -o"${2:-.}" "$1" >/dev/null
+          SH
+            chmod +x "$RUNNER_TEMP/shim/unzip"
+          fi
           echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
 
       - name: Fonts and locked dependencies
