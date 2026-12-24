@@ -124,7 +124,10 @@ class DeviceToolsRuntime {
 
     var accepted = false;
     try {
-      if (request.operation != 'wake') {
+      // Own account devices power off/restart without a host-side prompt.
+      if (request.operation != 'wake' &&
+          request.operation != 'restart' &&
+          request.operation != 'shutdown') {
         if (_asking) {
           await _client.answerDeviceTool(request, 'deny');
           return;

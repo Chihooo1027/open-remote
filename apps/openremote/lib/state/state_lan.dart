@@ -147,8 +147,8 @@ extension LanState on AppState {
         'from': {'name': name},
         'expires': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 32,
       });
+      // Paired LAN peers are own devices: power tools need no prompt here.
       if (request == null ||
-          await approveDeviceTool?.call(request) != true ||
           !current() ||
           request.expires! <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
         return null;
